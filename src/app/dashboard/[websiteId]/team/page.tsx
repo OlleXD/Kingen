@@ -117,18 +117,13 @@ export default function TeamPage() {
 
     try {
       // 1. Check if user exists in profiles
-      console.log('Searching for email:', email.toLowerCase().trim())
-      
       const { data: profile, error: profileError } = await supabase
         .from('profiles')
         .select('id, email')
         .eq('email', email.toLowerCase().trim())
         .single()
 
-      console.log('Profile search result:', { profile, profileError })
-
       if (profileError || !profile) {
-        console.error('Profile not found:', profileError)
         setError('Denna användare finns inte')
         setAdding(false)
         return
@@ -204,11 +199,6 @@ export default function TeamPage() {
   }
 
   const isOwner = currentUserRole === 'owner'
-  
-  console.log('Current user:', user?.id)
-  console.log('Current user role:', currentUserRole)
-  console.log('Is owner:', isOwner)
-  console.log('Team members:', teamMembers)
 
   return (
     <div className="space-y-6">

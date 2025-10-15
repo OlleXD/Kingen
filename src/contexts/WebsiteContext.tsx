@@ -13,6 +13,15 @@ export type Website = {
   owner_email?: string | null
   owner_name?: string | null
   settings: any
+  // Hosting & deployment fields
+  deployment_type?: 'zip' | 'github' | 'template' | null
+  github_repo_url?: string | null
+  vercel_project_id?: string | null
+  vercel_deployment_url?: string | null
+  vercel_access_token?: string | null
+  deployment_status?: 'pending' | 'deploying' | 'live' | 'error'
+  project_files?: any
+  fenro_shop_id?: string | null
   created_at: string
   updated_at: string
 }

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -29,10 +29,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Eye, Globe, Palette, Settings2, Type } from "lucide-react"
+import { Eye, Globe, Palette, Settings2, Type, Upload, Link2, Loader2, CheckCircle2, XCircle, Copy } from "lucide-react"
 import Link from "next/link"
+import { useParams, useRouter } from "next/navigation"
+import { FileUpload } from "@/components/ui/file-upload"
+import { GitHubRepoSelector } from "@/components/ui/github-repo-selector"
+import { uploadZipFile } from "@/lib/supabase/storage"
+import { createClient } from "@/lib/supabase/client"
+import { getVercelOAuthUrl } from "@/lib/vercel/client"
+import { subscribeToDeployments } from "@/lib/realtime/subscriptions"
+import type { RealtimeChannel } from "@supabase/supabase-js"
 
 export default function HemsidaPage() {
+  const params = useParams()
+  const router = useRouter()
+  const websiteId = params.websiteId as string
+  const supabase = createClient()
+  
   const [selectedTemplate, setSelectedTemplate] = useState("modern")
   const [websiteSettings, setWebsiteSettings] = useState({
     title: "Fenro Butik",
@@ -42,6 +55,13 @@ export default function HemsidaPage() {
     font: "Inter",
   })
   const [isCustomizeOpen, setIsCustomizeOpen] = useState(false)
+  
+  // New hosting states
+  const [website, setWebsite] = useState<any>(null)
+  const [loading, setLoading] = useState(true)
+  const [deploying, setDeploying] = useState(false)
+  const [uploadDialogOpen, setUploadDialogOpen] = useState(false)
+  const [deploymentChannel, setDeploymentChannel] = useState<RealtimeChannel | null>(null)
 
   const templates = [
     {
@@ -67,9 +87,188 @@ export default function HemsidaPage() {
     },
   ]
 
+  // Load website data
+  useEffect(() => {
+    async function loadWebsite() {
+      const { data, error } = await supabase
+        .from('websites')
+        .select('*')
+        .eq('id', websiteId)
+        .single()
+      
+      if (error) {
+        console.error('Error loading website:', error)
+      } else {
+        setWebsite(data)
+      }
+      setLoading(false)
+    }
+    
+    loadWebsite()
+  }, [websiteId])
+  
+  // Subscribe to deployment updates
+  useEffect(() => {
+    if (!websiteId) return
+    
+    const channel = subscribeToDeployments(websiteId, (deployment) => {
+      console.log('Deployment update:', deployment)
+      if (deployment.status === 'ready' || deployment.status === 'error') {
+        setDeploying(false)
+        // Reload website data
+        supabase
+          .from('websites')
+          .select('*')
+          .eq('id', websiteId)
+          .single()
+          .then(({ data }) => {
+            if (data) setWebsite(data)
+          })
+      }
+    })
+    
+    setDeploymentChannel(channel)
+    
+    return () => {
+      channel.unsubscribe()
+    }
+  }, [websiteId])
+  
+  // Connect Vercel account
+  const handleConnectVercel = () => {
+    const clientId = process.env.NEXT_PUBLIC_VERCEL_CLIENT_ID || 'YOUR_CLIENT_ID'
+    const redirectUri = `${window.location.origin}/api/vercel/oauth`
+    const state = websiteId // Pass websiteId as state
+    
+    const oauthUrl = getVercelOAuthUrl(clientId, redirectUri, state)
+    window.location.href = oauthUrl
+  }
+  
+  // Handle ZIP file upload
+  const handleFileSelect = (file: File) => {
+    console.log('File selected:', file.name)
+  }
+  
+  const handleUpload = async (file: File) => {
+    try {
+      const result = await uploadZipFile(websiteId, file)
+      
+      if (!result.success) {
+        throw new Error(result.error || 'Upload failed')
+      }
+      
+      // Update website with file path
+      await supabase
+        .from('websites')
+        .update({
+          deployment_type: 'zip',
+          project_files: { zipPath: result.path },
+        })
+        .eq('id', websiteId)
+      
+      setUploadDialogOpen(false)
+      alert('Fil uppladdad! Klicka på "Deploya" för att publicera.')
+      
+      // Reload website
+      const { data } = await supabase
+        .from('websites')
+        .select('*')
+        .eq('id', websiteId)
+        .single()
+      if (data) setWebsite(data)
+    } catch (error) {
+      console.error('Upload error:', error)
+      alert(error instanceof Error ? error.message : 'Upload misslyckades')
+    }
+  }
+  
+  // Handle GitHub repo connection
+  const handleGitHubConnect = async (repoUrl: string, branch: string) => {
+    try {
+      await supabase
+        .from('websites')
+        .update({
+          deployment_type: 'github',
+          github_repo_url: repoUrl,
+        })
+        .eq('id', websiteId)
+      
+      alert('GitHub-repo kopplat!')
+      
+      // Reload website
+      const { data } = await supabase
+        .from('websites')
+        .select('*')
+        .eq('id', websiteId)
+        .single()
+      if (data) setWebsite(data)
+    } catch (error) {
+      console.error('GitHub connect error:', error)
+      alert('Kunde inte koppla GitHub-repo')
+    }
+  }
+  
+  // Deploy to Vercel
+  const handleDeploy = async () => {
+    if (!website?.vercel_access_token) {
+      alert('Vänligen koppla ditt Vercel-konto först')
+      return
+    }
+    
+    if (!website?.deployment_type) {
+      alert('Vänligen ladda upp din hemsida eller koppla GitHub-repo först')
+      return
+    }
+    
+    setDeploying(true)
+    
+    try {
+      const response = await fetch('/api/vercel/deploy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          websiteId,
+          deploymentType: website.deployment_type,
+        }),
+      })
+      
+      if (!response.ok) {
+        throw new Error('Deployment failed')
+      }
+      
+      const data = await response.json()
+      alert('Deployment startad! Din hemsida kommer snart att vara live.')
+    } catch (error) {
+      console.error('Deploy error:', error)
+      alert('Deployment misslyckades')
+      setDeploying(false)
+    }
+  }
+  
+  // Copy shop integration code
+  const copyIntegrationCode = () => {
+    const code = `<!-- Fenro Shop Integration -->
+<script src="${window.location.origin}/shop.js" data-shop-id="${website?.fenro_shop_id}"></script>
+<div id="fenro-products"></div>
+<div id="fenro-cart"></div>`
+    
+    navigator.clipboard.writeText(code)
+    alert('Kod kopierad till urklipp!')
+  }
+
   const handleSaveSettings = () => {
     setIsCustomizeOpen(false)
     alert("Webbplatsinställningar sparade!")
+  }
+  
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <Loader2 className="h-8 w-8 animate-spin" />
+      </div>
+    )
   }
 
   return (
@@ -77,12 +276,14 @@ export default function HemsidaPage() {
       <div className="flex items-center justify-between">
         <h1 className="text-lg font-semibold md:text-2xl">Hemsida</h1>
         <div className="flex gap-2">
-          <Button variant="outline" asChild>
-            <a href="https://dinfantastiskabutik.se" target="_blank" rel="noopener noreferrer">
-              <Eye className="mr-2 h-4 w-4" />
-              Förhandsgranska
-            </a>
-          </Button>
+          {website?.vercel_deployment_url && (
+            <Button variant="outline" asChild>
+              <a href={website.vercel_deployment_url} target="_blank" rel="noopener noreferrer">
+                <Eye className="mr-2 h-4 w-4" />
+                Förhandsgranska
+              </a>
+            </Button>
+          )}
           <Dialog open={isCustomizeOpen} onOpenChange={setIsCustomizeOpen}>
             <DialogTrigger asChild>
               <Button>
@@ -212,6 +413,145 @@ export default function HemsidaPage() {
           </Dialog>
         </div>
       </div>
+
+      {/* Hosting & Deployment */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Hosting & Deployment</CardTitle>
+          <CardDescription>
+            Ladda upp din hemsida och deploya den till Vercel
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Vercel Connection Status */}
+          <div className="flex items-center justify-between p-4 border rounded-lg">
+            <div className="flex items-center gap-3">
+              <div className={`h-3 w-3 rounded-full ${website?.vercel_access_token ? 'bg-green-500' : 'bg-gray-300'}`} />
+              <div>
+                <p className="font-medium">Vercel-konto</p>
+                <p className="text-sm text-muted-foreground">
+                  {website?.vercel_access_token ? 'Kopplat' : 'Inte kopplat'}
+                </p>
+              </div>
+            </div>
+            {!website?.vercel_access_token && (
+              <Button onClick={handleConnectVercel} variant="outline">
+                <Link2 className="mr-2 h-4 w-4" />
+                Koppla Vercel
+              </Button>
+            )}
+          </div>
+          
+          {/* Upload Options */}
+          <div className="space-y-3">
+            <div className="flex gap-2">
+              <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>
+                <DialogTrigger asChild>
+                  <Button variant="outline" className="flex-1">
+                    <Upload className="mr-2 h-4 w-4" />
+                    Ladda upp ZIP
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="sm:max-w-[600px]">
+                  <DialogHeader>
+                    <DialogTitle>Ladda upp din hemsida</DialogTitle>
+                    <DialogDescription>
+                      Välj en ZIP-fil som innehåller din hemsida
+                    </DialogDescription>
+                  </DialogHeader>
+                  <FileUpload
+                    onFileSelect={handleFileSelect}
+                    onUpload={handleUpload}
+                    accept=".zip"
+                    maxSize={100 * 1024 * 1024}
+                  />
+                </DialogContent>
+              </Dialog>
+              
+              <GitHubRepoSelector onRepoSelect={handleGitHubConnect} />
+            </div>
+            
+            {website?.deployment_type && (
+              <div className="text-sm text-muted-foreground">
+                {website.deployment_type === 'zip' && '📦 ZIP-fil uppladdad'}
+                {website.deployment_type === 'github' && `🔗 GitHub: ${website.github_repo_url}`}
+              </div>
+            )}
+          </div>
+          
+          {/* Deployment Status */}
+          {website?.deployment_status && (
+            <div className="p-4 border rounded-lg">
+              <div className="flex items-center gap-2 mb-2">
+                {website.deployment_status === 'live' && <CheckCircle2 className="h-5 w-5 text-green-500" />}
+                {website.deployment_status === 'deploying' && <Loader2 className="h-5 w-5 animate-spin text-blue-500" />}
+                {website.deployment_status === 'error' && <XCircle className="h-5 w-5 text-red-500" />}
+                <span className="font-medium">
+                  Status: {website.deployment_status === 'live' ? 'Live' : 
+                          website.deployment_status === 'deploying' ? 'Deployar...' :
+                          website.deployment_status === 'error' ? 'Fel' : 'Väntar'}
+                </span>
+              </div>
+              {website.vercel_deployment_url && (
+                <a 
+                  href={website.vercel_deployment_url} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  className="text-sm text-blue-600 hover:underline"
+                >
+                  {website.vercel_deployment_url}
+                </a>
+              )}
+            </div>
+          )}
+          
+          {/* Deploy Button */}
+          <Button 
+            onClick={handleDeploy} 
+            disabled={deploying || !website?.vercel_access_token || !website?.deployment_type}
+            className="w-full"
+            size="lg"
+          >
+            {deploying ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Deployar...
+              </>
+            ) : (
+              <>
+                <Upload className="mr-2 h-4 w-4" />
+                Deploya till Vercel
+              </>
+            )}
+          </Button>
+        </CardContent>
+      </Card>
+      
+      {/* Shop Integration Code */}
+      {website?.fenro_shop_id && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Shop Integration</CardTitle>
+            <CardDescription>
+              Lägg till denna kod på din hemsida för att visa produkter
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="bg-muted p-4 rounded-lg font-mono text-sm overflow-x-auto">
+              <pre>{`<!-- Fenro Shop Integration -->
+<script src="${typeof window !== 'undefined' ? window.location.origin : ''}/shop.js" 
+        data-shop-id="${website.fenro_shop_id}">
+</script>
+<div id="fenro-products"></div>
+<div id="fenro-cart"></div>`}</pre>
+            </div>
+            <Button onClick={copyIntegrationCode} variant="outline" className="mt-4">
+              <Copy className="mr-2 h-4 w-4" />
+              Kopiera kod
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Quick Stats */}
       <div className="grid gap-4 md:grid-cols-3">
